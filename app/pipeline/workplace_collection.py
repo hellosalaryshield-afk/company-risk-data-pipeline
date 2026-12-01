@@ -13,6 +13,7 @@ from app.models.collection import CollectionRun, KpiObservation, SourceRecord
 from app.models.company import Company
 from app.models.directory import DirectoryCompany
 from app.models.source import DataSource
+from app.pipeline.news_signal_collection import LEGAL_SUFFIX_RE
 from app.sources.glassdoor import (
     COST_PER_RUN_USD,
     DEFAULT_DOMAIN,
@@ -139,7 +140,7 @@ def collect_workplace_for_company(
             "kpis": {},
         }
 
-    confidence, match_reason = match_confidence(company.canonical_name, raw_record, known_names(company, search_name))
+    confidence, match_reason = judge_match(db, company, raw_record, search_name)
     normalized = normalize_glassdoor_record(raw_record)
     normalized["match_confidence"] = confidence
     normalized["match_reason"] = match_reason
@@ -241,10 +242,11 @@ def glassdoor_search_name(db: Session, company: Company) -> str:
     Employees review a brand, not a holding company: "Alphabet Inc" finds an unrelated
     "Alphabet (CA)", while Alphabet's staff review it as "Google". Companies outside India
     list their brand as the first alias in the directory, so that is searched. Indian
-    companies are searched by their display name, which is already the brand ("Ola Cabs").
+    companies are searched by their display name without "Private Limited", which Glassdoor
+    page names never carry ("Aon Consulting Private Limited" -> "Aon Consulting").
     """
     if (company.country or "India") == "India":
-        return company.canonical_name
+        return LEGAL_SUFFIX_RE.sub("", company.canonical_name.strip()) or company.canonical_name
     row = db.scalars(select(DirectoryCompany).where(DirectoryCompany.company_id == company.id)).first()
     brands = [name.strip() for name in (row.aliases or "").split("|") if name.strip()] if row else []
     return brands[0] if brands else company.canonical_name
@@ -252,6 +254,28 @@ def glassdoor_search_name(db: Session, company: Company) -> str:
 
 def known_names(company: Company, search_name: str) -> list[str]:
     return [search_name, *(alias.alias for alias in company.aliases)]
+
+
+def judge_match(db: Session, company: Company, raw_record: dict[str, Any], search_name: str) -> tuple[str, str]:
+    """Is this Glassdoor answer our company? Uses everything we know about it: its names,
+    industry, website and any Glassdoor page already confirmed for it."""
+    accepted_ids = db.scalars(
+        select(SourceRecord.external_id).where(
+            SourceRecord.company_id == company.id,
+            SourceRecord.record_type == "glassdoor_company_profile",
+            SourceRecord.confidence.in_(("high", "medium")),
+            SourceRecord.external_id.is_not(None),
+        )
+    ).all()
+    row = db.scalars(select(DirectoryCompany).where(DirectoryCompany.company_id == company.id)).first()
+    return match_confidence(
+        company.canonical_name,
+        raw_record,
+        known_names=known_names(company, search_name),
+        industry=" ".join(filter(None, [company.industry, company.sector, row.industry if row else None])),
+        website=company.website,
+        accepted_ids=accepted_ids,
+    )
 
 
 def company_payload(company: Company) -> dict:

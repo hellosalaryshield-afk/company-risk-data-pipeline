@@ -136,3 +136,56 @@ def test_known_names_do_not_let_a_sister_company_through():
     confidence, _ = match_confidence("Ola Cabs", {"name": "Ola Electric"}, known_names=["Ola", "Olacabs"])
 
     assert confidence == "low"
+
+
+# Real Glassdoor answers from Dec 2026: the registered name carries words the brand does not.
+AON = {"companyId": 53, "name": "Aon", "website": "https://www.aon.com", "industry": "Insurance Agencies & Brokerages"}
+
+
+def test_registered_name_matches_its_brand_when_the_website_confirms_it():
+    confidence, reason = match_confidence("Aon Consulting Private Limited", AON, industry="IT Services & Consulting")
+
+    assert confidence == "high"
+    assert "website" in reason
+
+
+def test_brand_match_backed_by_industry_is_medium():
+    record = {**AON, "website": None}
+    confidence, _ = match_confidence("Aon Risk Insurance Brokers India Private Limited", record, industry="Insurance")
+
+    assert confidence == "medium"
+
+
+def test_a_different_website_rejects_a_same_brand_result():
+    record = {"name": "Acme", "website": "https://acmegroup.mx"}
+    confidence, reason = match_confidence("Acme Consulting Pvt Ltd", record, website="https://acmeconsulting.in")
+
+    assert confidence == "low"
+    assert "different website" in reason
+
+
+def test_a_common_group_name_alone_is_not_enough():
+    """Tata Elxsi must not take the ratings of whichever Tata company Glassdoor shows first."""
+    confidence, _ = match_confidence("Tata Technologies", {"name": "Tata"})
+
+    assert confidence == "low"
+
+
+def test_country_and_other_entities_are_still_rejected():
+    assert match_confidence("Zepto", {"name": "Zepto (Mexico)", "website": "https://zepto.mx"})[0] == "low"
+    assert match_confidence("Alphabet Inc", {"name": "Alphabet (CA)", "website": "https://www.abc.xyz"})[0] == "low"
+
+
+def test_a_glassdoor_page_confirmed_before_is_accepted_again():
+    confidence, _ = match_confidence("Some Holding Co", {"companyId": 53, "name": "Aon"}, accepted_ids=["53"])
+
+    assert confidence == "high"
+
+
+def test_domain_label_reads_the_name_part_of_a_website():
+    from app.sources.glassdoor import domain_label
+
+    assert domain_label("https://careers.cognizant.com/") == "cognizant"
+    assert domain_label("https://www.swiggy.in") == "swiggy"
+    assert domain_label("https://www.prudentbrokers.co.in/x") == "prudentbrokers"
+    assert domain_label(None) == ""

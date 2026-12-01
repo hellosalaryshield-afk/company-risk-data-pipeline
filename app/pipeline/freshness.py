@@ -88,7 +88,8 @@ def check_source(db: Session, company_id: int, source_name: str, now: datetime) 
 
 def failed_recently(db: Session, company_id: int, source_name: str, now: datetime) -> bool:
     run = last_run(db, company_id, source_name, completed=False)
-    if run is None or run.status in SUCCESS_STATUSES:
+    # "superseded" is an old answer set aside on purpose so the next search asks again.
+    if run is None or run.status in SUCCESS_STATUSES or run.status == "superseded":
         return False
     return now - run_time(run) < timedelta(minutes=FAILED_RETRY_MINUTES)
 

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import desc, select  # noqa: E402
 
+from app.companies.normalization import normalize_company_name  # noqa: E402
 from app.config.settings import get_settings  # noqa: E402
 from app.database.session import get_db_session  # noqa: E402
 from app.models.collection import CollectionRun, SourceRecord  # noqa: E402
@@ -27,10 +28,8 @@ from app.pipeline.workplace_collection import (  # noqa: E402
     WORKPLACE_SOURCE_NAME,
     collect_workplace_for_company,
     glassdoor_search_name,
-    known_names,
+    judge_match,
 )
-from app.sources.glassdoor import match_confidence  # noqa: E402
-
 SET_ASIDE = "superseded"
 
 
@@ -59,9 +58,7 @@ def main() -> None:
             if company is None or record is None:
                 continue
             search_name = glassdoor_search_name(db, company)
-            confidence, reason = match_confidence(
-                company.canonical_name, record.raw_data, known_names(company, search_name)
-            )
+            confidence, reason = judge_match(db, company, record.raw_data, search_name)
             searched_before = run.extra_metadata.get("searched_as") or run.extra_metadata.get("query")
             if confidence != "low":
                 print(f"{company.canonical_name}: accept stored answer ({confidence}): {reason}")
@@ -70,7 +67,7 @@ def main() -> None:
                         db, company.canonical_name, settings, raw_record=record.raw_data, reused_from_run_id=run.id
                     )
                     print(f"  stored {len(result.get('kpis') or {})} ratings")
-            elif search_name != searched_before:
+            elif normalize_company_name(search_name) != normalize_company_name(searched_before or ""):
                 print(f"{company.canonical_name}: still rejected; next search asks Glassdoor for '{search_name}'")
                 if args.apply:
                     run.status = SET_ASIDE
